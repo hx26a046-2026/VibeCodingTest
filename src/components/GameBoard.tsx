@@ -81,9 +81,7 @@ export default function GameBoard() {
   const [showCpuCards, setShowCpuCards] = useState(false); // Debug/cheat code toggle
   const [showAdvisor, setShowAdvisor] = useState(true);
 
-  // Interactive card drawing choices state
-  const [selectedCardIndices, setSelectedCardIndices] = useState<number[]>([]);
-  const [hasDrawnIds, setHasDrawnIds] = useState<string[]>([]);
+
 
   // Active advice
   const [currentAdvice, setCurrentAdvice] = useState<ActionAdvice | null>(null);
@@ -310,7 +308,6 @@ export default function GameBoard() {
       handsPlayed: stats.handsPlayed + 1,
     });
 
-    setSelectedCardIndices([]);
     setShowBetSlider(false);
   };
 
@@ -470,17 +467,6 @@ export default function GameBoard() {
     const currentPlayer = gameState.players[gameState.currentPlayerIndex];
     if (!currentPlayer) return;
 
-    if (gameState.roundPhase === 'drawing') {
-      if (currentPlayer.isUser) {
-        // Human drawing turn
-        return;
-      }
-      const cpuTimeout = setTimeout(() => {
-        executeCpuDrawingTurn(gameState.currentPlayerIndex);
-      }, 1300);
-      return () => clearTimeout(cpuTimeout);
-    }
-
     if (!currentPlayer.isUser) {
       // CPU Betting Turn
       const cpuTimeout = setTimeout(() => {
@@ -489,213 +475,6 @@ export default function GameBoard() {
       return () => clearTimeout(cpuTimeout);
     }
   }, [gameState.currentPlayerIndex, gameState.roundPhase]);
-
-  // Helper: safely draw from deck, recycling discard pile if empty
-  const drawCardFromDeck = (
-    deck: Card[], 
-    discardPile: Card[], 
-    extraLogs: string[]
-  ): { card: Card; deck: Card[]; discardPile: Card[] } => {
-    let currentDeck = [...deck];
-    let currentDiscard = [...discardPile];
-    if (currentDeck.length === 0) {
-      extraLogs.push('⚠️ 山札（ストック）が空になったため、捨て札をよくシャッフルして戻します！');
-      currentDeck = shuffle(currentDiscard);
-      currentDiscard = [];
-    }
-    const card = currentDeck.pop()!;
-    return { card, deck: currentDeck, discardPile: currentDiscard };
-  };
-
-  // AI strategy to choose discarded indices
-  const getCpuDiscardIndices = (cards: Card[]): number[] => {
-    const evalRes = evaluate5CardHand(cards);
-    const indices: number[] = [];
-    const valuesToKeep = new Set<number>();
-
-    // Ranks matching HandRank enum (0=HighCard, 1=OnePair, 2=TwoPair, 3=ThreeOfAKind, 4=Straight, 5=Flush, etc)
-    if (evalRes.rank >= 4) {
-      // Keep straight, flush, full house, 4 of a kind, straight flush - discard 0
-      return [];
-    } else if (evalRes.rank === 3) {
-      // Three of a kind: Keep the triplet card values, discard the other 2 kickers
-      const valCounts: { [key: number]: number } = {};
-      cards.forEach(c => { valCounts[c.value] = (valCounts[c.value] || 0) + 1; });
-      const tripsVal = Object.entries(valCounts).find(([v, count]) => count === 3)?.[0];
-      if (tripsVal) {
-        valuesToKeep.add(Number(tripsVal));
-      }
-    } else if (evalRes.rank === 2) {
-      // Two pair: Keep the two pairs, discard the single kicker
-      const valCounts: { [key: number]: number } = {};
-      cards.forEach(c => { valCounts[c.value] = (valCounts[c.value] || 0) + 1; });
-      Object.entries(valCounts).forEach(([v, count]) => {
-        if (count === 2) {
-          valuesToKeep.add(Number(v));
-        }
-      });
-    } else if (evalRes.rank === 1) {
-      // One pair: Keep the pair, discard the 3 kickers
-      const valCounts: { [key: number]: number } = {};
-      cards.forEach(c => { valCounts[c.value] = (valCounts[c.value] || 0) + 1; });
-      const pairVal = Object.entries(valCounts).find(([v, count]) => count === 2)?.[0];
-      if (pairVal) {
-        valuesToKeep.add(Number(pairVal));
-      }
-    } else {
-      // High card: Keep only the highest card, discard the other 4
-      const sorted = [...cards].sort((a,b) => b.value - a.value);
-      valuesToKeep.add(sorted[0].value);
-    }
-
-    cards.forEach((c, idx) => {
-      if (!valuesToKeep.has(c.value)) {
-        indices.push(idx);
-      }
-    });
-
-    return indices;
-  };
-
-  // execution of drawing turn for CPU bots
-  const executeCpuDrawingTurn = (cpuIdx: number) => {
-    const players = [...gameState.players];
-    const cpu = players[cpuIdx];
-    let currentDeck = [...gameState.deck];
-    let currentDiscard = [...gameState.discardPile];
-    const extraLogs: string[] = [];
-
-    const indicesToExchange = getCpuDiscardIndices(cpu.cards);
-    const cpuDiscarded: Card[] = [];
-
-    const newCpuCards = cpu.cards.map((c, idx) => {
-      if (indicesToExchange.includes(idx)) {
-        cpuDiscarded.push(c);
-        const res = drawCardFromDeck(currentDeck, currentDiscard, extraLogs);
-        currentDeck = res.deck;
-        currentDiscard = res.discardPile;
-        return res.card;
-      }
-      return c;
-    });
-
-    cpu.cards = newCpuCards;
-    currentDiscard = [...currentDiscard, ...cpuDiscarded];
-
-    const count = indicesToExchange.length;
-    const logMsg = cpu.isDealer
-      ? `【親の交換】親の ${cpu.name} が手札を ${count}枚 交換（ドロー）しました。`
-      : `${cpu.name} が手札を ${count}枚 交換（ドロー）しました。`;
-
-    playSnd(playDealCardSound);
-
-    advanceDrawingTurn(cpu.id, players, currentDeck, currentDiscard, [...gameState.gameLog, logMsg, ...extraLogs]);
-  };
-
-  // User manual drawing handoff
-  const handleUserDraw = (indicesToExchange: number[]) => {
-    initAudioOnUserInteraction();
-    
-    const players = [...gameState.players];
-    const user = players[0];
-    let currentDeck = [...gameState.deck];
-    let currentDiscard = [...gameState.discardPile];
-    const extraLogs: string[] = [];
-
-    const userDiscarded: Card[] = [];
-    const newUserCards = user.cards.map((c, idx) => {
-      if (indicesToExchange.includes(idx)) {
-        userDiscarded.push(c);
-        const res = drawCardFromDeck(currentDeck, currentDiscard, extraLogs);
-        currentDeck = res.deck;
-        currentDiscard = res.discardPile;
-        return res.card;
-      }
-      return c;
-    });
-
-    user.cards = newUserCards;
-    currentDiscard = [...currentDiscard, ...userDiscarded];
-
-    const count = indicesToExchange.length;
-    const logMsg = user.isDealer
-      ? `【親の交換】親のあなた（😎）が手札を ${count}枚 交換しました。`
-      : `あなた: 手札を ${count}枚 交換しました。`;
-
-    playSnd(playDealCardSound);
-    setSelectedCardIndices([]);
-
-    advanceDrawingTurn('user', players, currentDeck, currentDiscard, [...gameState.gameLog, logMsg, ...extraLogs]);
-  };
-
-  // shift actor in drawing phase or trigger 2nd betting round
-  const advanceDrawingTurn = (
-    completePlayerId: string,
-    players: Player[],
-    deck: Card[],
-    discardPile: Card[],
-    updatedLogs: string[]
-  ) => {
-    const activePlayers = players.filter(p => !p.isFolded);
-    const nextHasDrawnIds = [...hasDrawnIds, completePlayerId];
-    setHasDrawnIds(nextHasDrawnIds);
-
-    const dealerIdx = gameState.dealerIndex;
-    const numPlayers = players.length;
-
-    // Check if drawing phase is complete (all active players drawn)
-    const allActiveDrawn = activePlayers.every(p => nextHasDrawnIds.includes(p.id));
-
-    if (allActiveDrawn) {
-      setHasDrawnIds([]);
-      
-      // Clear player turn bets & idle action statuses
-      players.forEach(p => {
-        if (!p.isFolded) {
-          p.lastAction = 'idle';
-          p.currentBet = 0;
-        }
-      });
-
-      // Find start actor for 2nd round: priority starting at firstBidderIndex
-      let firstActorIdx = gameState.firstBidderIndex !== null ? gameState.firstBidderIndex : (dealerIdx + 1) % numPlayers;
-      if (players[firstActorIdx].isFolded || players[firstActorIdx].isAllIn) {
-        firstActorIdx = getNextActorStartingIndex(dealerIdx, players);
-      }
-
-      setGameState(prev => ({
-        ...prev,
-        players,
-        deck,
-        discardPile,
-        currentBet: 0,
-        currentPlayerIndex: firstActorIdx,
-        lastActionPlayerIndex: firstActorIdx, // loop anchor reset
-        roundPhase: 'secondBetting',
-        firstBidderIndex: prev.firstBidderIndex === null ? firstActorIdx : prev.firstBidderIndex,
-        gameLog: [
-          ...updatedLogs,
-          `--- 2回目のビッド ---`,
-          `手札交換ドローが全て完了いたしました。引き締まる2回目の極闘ビッドを開始します。`,
-        ],
-      }));
-    } else {
-      const currentIdx = players.findIndex(p => p.id === completePlayerId);
-      let nextIdx = (currentIdx + 1) % numPlayers;
-      while (players[nextIdx].isFolded || nextHasDrawnIds.includes(players[nextIdx].id)) {
-        nextIdx = (nextIdx + 1) % numPlayers;
-      }
-
-      setGameState(prev => ({
-        ...prev,
-        players,
-        deck,
-        discardPile,
-        currentPlayerIndex: nextIdx,
-        gameLog: updatedLogs,
-      }));
-    }
-  };
 
   // Heuristic Game Logic for CPU
   const executeCpuTurn = (cpuIdx: number) => {
@@ -1296,13 +1075,7 @@ export default function GameBoard() {
     }
     const curr = gameState.players[gameState.currentPlayerIndex];
     if (curr.isUser) {
-      if (gameState.roundPhase === 'drawing') {
-        return '🔄 【YOUR TURN】不要な手札を選択し、「交換する」を押してください。';
-      }
       return '⚡ 【YOUR TURN】アクションを選択（チェック／コール／レイズ／フォールド）してください。';
-    }
-    if (gameState.roundPhase === 'drawing') {
-      return `⏳ ${curr.name} が交換するカードを選択しています…`;
     }
     return `🤖 ${curr.name} が戦術を考慮してアクションを選定しています…`;
   };
@@ -1608,177 +1381,146 @@ export default function GameBoard() {
             {isUserTurn && user && (
               <div className="flex flex-col gap-3">
                 
-                {/* DRAWING EXCHANGE CONTROL HUD */}
-                {gameState.roundPhase === 'drawing' ? (
-                  <div className="bg-slate-950/60 p-4.5 rounded-2xl border border-slate-800 animate-fade-in text-center flex flex-col items-center gap-3">
-                    <div className="flex items-center gap-2 text-indigo-400">
-                      <HelpCircle className="h-5 w-5 text-indigo-400 animate-pulse" />
-                      <span className="text-xs md:text-sm font-black">手札ドロー交換（チェンジ）手続き</span>
-                    </div>
-                    <p className="text-slate-400 text-2xs md:text-xs font-bold leading-relaxed">
-                      交換したいカードをタップして「ドローを実行」ボタンを押してください。<br/>
-                      （現在: <strong className="text-amber-400 font-sans text-xs bg-slate-900 px-2 py-0.5 rounded-md">{selectedCardIndices.length}枚</strong> 選択中）
-                    </p>
-                    
-                    <div className="flex gap-3 justify-center w-full max-w-md mt-2">
-                      <button
-                        onClick={() => handleUserDraw([])}
-                        className="flex-1 py-3 px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl text-xs font-bold shadow-sm transition active:scale-95"
-                        id="draw-pass-btn"
-                      >
-                        スルー（交換しない）
-                      </button>
-                      <button
-                        onClick={() => handleUserDraw(selectedCardIndices)}
-                        className="flex-1 py-3 px-4 bg-gradient-to-r from-indigo-600 to-sky-500 hover:from-indigo-500 hover:to-sky-400 text-white font-black rounded-xl text-xs transition shadow-md border border-indigo-500 active:scale-95"
-                        id="draw-execute-btn"
-                      >
-                        選択中の{selectedCardIndices.length}枚を交換
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    {/* Raise Slider Drawer */}
-                    {showBetSlider && (
-                      <div className="bg-slate-950/70 p-4 rounded-2xl border border-slate-800 animate-fade-in">
-                        <div className="flex justify-between items-center mb-2.5">
-                          <span className="text-xs font-black text-indigo-300">レイズ額（上乗せ）の決定</span>
-                          <span className="text-sm font-sans font-black text-amber-500">🪙{raiseAmount}</span>
-                        </div>
-
-                        <div className="flex items-center gap-4 mb-4">
-                          <span className="text-2xs text-slate-500 font-bold">🪙{Math.max(gameState.currentBet + gameState.minRaise, BIG_BLIND)}</span>
-                          <input
-                            type="range"
-                            min={Math.max(gameState.currentBet + gameState.minRaise, 10)}
-                            max={user.chips + user.currentBet} // All-In is ceiling
-                            step={10}
-                            value={raiseAmount}
-                            onChange={(e) => setRaiseAmount(Number(e.target.value))}
-                            className="flex-1 accent-indigo-550 cursor-pointer"
-                            id="bet-range-slider"
-                          />
-                          <span className="text-2xs text-slate-400 font-bold">🪙{user.chips + user.currentBet} (ALL-IN)</span>
-                        </div>
-
-                        {/* Quick chips templates */}
-                        <div className="flex flex-wrap gap-2 mb-4 justify-center">
-                          {[
-                            { label: '3BB', val: BIG_BLIND * 3 },
-                            { label: '5BB', val: BIG_BLIND * 5 },
-                            { label: 'ハーフポット', val: Math.max(BIG_BLIND * 3, Math.floor(gameState.pot * 0.5)) },
-                            { label: 'ポットベット', val: Math.max(BIG_BLIND * 3, gameState.pot) },
-                            { label: 'オールイン', val: user.chips + user.currentBet },
-                          ].map((item, idx) => {
-                            const isApplicable = item.val >= (gameState.currentBet + gameState.minRaise) && item.val <= (user.chips + user.currentBet);
-                            return (
-                              <button
-                                key={idx}
-                                disabled={!isApplicable}
-                                onClick={() => {
-                                    setRaiseAmount(item.val);
-                                    playSnd(playChipsSound);
-                                }}
-                                className={`px-3 py-1.5 text-2xs font-extrabold rounded-xl border transition-all ${
-                                  isApplicable 
-                                    ? 'bg-slate-900 border-slate-850 text-indigo-400 hover:bg-slate-800 hover:border-slate-700' 
-                                    : 'opacity-25 bg-slate-950/20 border-slate-950 text-slate-600'
-                                }`}
-                              >
-                                {item.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => setShowBetSlider(false)}
-                            className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl text-xs font-black transition flex items-center justify-center gap-1 active:scale-95"
-                            id="cancel-bet-btn"
-                          >
-                            <X className="h-4 w-4" />
-                            戻る
-                          </button>
-                          <button
-                            onClick={() => handlePlayerAction('raise', raiseAmount)}
-                            className="flex-1 py-2.5 bg-indigo-600 text-white hover:bg-indigo-500 font-black rounded-xl text-xs transition flex items-center justify-center gap-1 shadow-md border border-indigo-500 active:scale-95"
-                            id="confirm-raise-btn"
-                          >
-                            <Check className="h-4 w-4" />
-                            確定 (🪙{raiseAmount})
-                          </button>
-                        </div>
+                <>
+                  {/* Raise Slider Drawer */}
+                  {showBetSlider && (
+                    <div className="bg-slate-950/70 p-4 rounded-2xl border border-slate-800 animate-fade-in">
+                      <div className="flex justify-between items-center mb-2.5">
+                        <span className="text-xs font-black text-indigo-300">レイズ額（上乗せ）の決定</span>
+                        <span className="text-sm font-sans font-black text-amber-500">🪙{raiseAmount}</span>
                       </div>
-                    )}
 
-                    {/* Primary Button Selectors row */}
-                    {!showBetSlider && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        {/* FOLD BUTTON */}
-                        <button
-                          onClick={() => handlePlayerAction('fold')}
-                          className="py-3 px-4 bg-rose-50 hover:bg-rose-100 border-2 border-rose-200 text-rose-600 hover:text-rose-700 rounded-2xl text-xs font-black transition flex flex-col items-center justify-center gap-0.5 group shadow-xs active:scale-95"
-                          id="action-fold-btn"
-                        >
-                          <span className="text-[9px] text-rose-500 uppercase font-bold tracking-wider">Drop</span>
-                          <span className="text-xs">ドロップ (降りる)</span>
-                        </button>
-
-                        {/* CHECK BUTTON: Only visible if no bet pending */}
-                        {user.currentBet === gameState.currentBet ? (
-                          <button
-                            onClick={() => handlePlayerAction('check')}
-                            className="py-3 px-4 bg-sky-50 hover:bg-sky-100 border-2 border-sky-200 text-sky-600 rounded-2xl text-xs font-black transition flex flex-col items-center justify-center gap-0.5 shadow-xs active:scale-95"
-                            id="action-check-btn"
-                          >
-                            <span className="text-[9px] text-sky-500 uppercase font-bold tracking-wider">Pass</span>
-                            <span className="text-xs">パス (チェック)</span>
-                          </button>
-                        ) : (
-                          /* CALL BUTTON */
-                          <button
-                            onClick={() => handlePlayerAction('call')}
-                            className="py-3 px-4 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-200 text-emerald-600 rounded-2xl text-xs font-black transition flex flex-col items-center justify-center gap-0.5 shadow-xs active:scale-95"
-                            id="action-call-btn"
-                          >
-                            <span className="text-[9px] text-emerald-500 uppercase font-bold tracking-wider">Call</span>
-                            <span className="text-xs">
-                              コール (🪙{gameState.currentBet - user.currentBet})
-                            </span>
-                          </button>
-                        )}
-
-                        {/* RAISE BUTTON */}
-                        <button
-                          onClick={() => {
-                            const minRaisePossible = Math.max(gameState.currentBet + gameState.minRaise, BIG_BLIND);
-                            setRaiseAmount(Math.min(user.chips + user.currentBet, minRaisePossible));
-                            setShowBetSlider(true);
-                            playSnd(playChipsSound);
-                          }}
-                          className="py-3 px-4 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-500 hover:to-amber-400 text-slate-950 rounded-2xl text-xs font-black transition flex flex-col items-center justify-center gap-0.5 shadow-sm border-2 border-white active:scale-95"
-                          id="action-raise-btn"
-                        >
-                          <span className="text-[9px] text-slate-700/80 uppercase font-bold tracking-wider">
-                            {gameState.currentBet === 0 ? 'Bid' : 'Raise'}
-                          </span>
-                          <span className="text-xs">{gameState.currentBet === 0 ? 'ビッド (賭ける)' : 'レイズ (上乗せ)'}</span>
-                        </button>
-
-                        {/* USER STACK INFO */}
-                        <div className="py-3 px-4 bg-slate-950 border border-slate-800 rounded-2xl flex flex-col items-center justify-center select-none shadow-xs col-span-2 sm:col-span-1">
-                          <span className="text-[9px] text-amber-500 font-extrabold font-mono uppercase tracking-wider">YOUR STACK</span>
-                          <span className="text-sm font-sans font-black text-amber-450 flex items-center gap-0.5">
-                            <Coins className="h-4.5 w-4.5 text-amber-550 fill-amber-500/10" />
-                            🪙{user.chips}
-                          </span>
-                        </div>
+                      <div className="flex items-center gap-4 mb-4">
+                        <span className="text-2xs text-slate-500 font-bold">🪙{Math.max(gameState.currentBet + gameState.minRaise, BIG_BLIND)}</span>
+                        <input
+                          type="range"
+                          min={Math.max(gameState.currentBet + gameState.minRaise, 10)}
+                          max={user.chips + user.currentBet} // All-In is ceiling
+                          step={10}
+                          value={raiseAmount}
+                          onChange={(e) => setRaiseAmount(Number(e.target.value))}
+                          className="flex-1 accent-indigo-550 cursor-pointer"
+                          id="bet-range-slider"
+                        />
+                        <span className="text-2xs text-slate-400 font-bold">🪙{user.chips + user.currentBet} (ALL-IN)</span>
                       </div>
-                    )}
-                  </>
-                )}
+
+                      {/* Quick chips templates */}
+                      <div className="flex flex-wrap gap-2 mb-4 justify-center">
+                        {[
+                          { label: '3BB', val: BIG_BLIND * 3 },
+                          { label: '5BB', val: BIG_BLIND * 5 },
+                          { label: 'ハーフポット', val: Math.max(BIG_BLIND * 3, Math.floor(gameState.pot * 0.5)) },
+                          { label: 'ポットベット', val: Math.max(BIG_BLIND * 3, gameState.pot) },
+                          { label: 'オールイン', val: user.chips + user.currentBet },
+                        ].map((item, idx) => {
+                          const isApplicable = item.val >= (gameState.currentBet + gameState.minRaise) && item.val <= (user.chips + user.currentBet);
+                          return (
+                            <button
+                              key={idx}
+                              disabled={!isApplicable}
+                              onClick={() => {
+                                  setRaiseAmount(item.val);
+                                  playSnd(playChipsSound);
+                              }}
+                              className={`px-3 py-1.5 text-2xs font-extrabold rounded-xl border transition-all ${
+                                isApplicable 
+                                  ? 'bg-slate-900 border-slate-850 text-indigo-400 hover:bg-slate-800 hover:border-slate-700' 
+                                  : 'opacity-25 bg-slate-950/20 border-slate-950 text-slate-600'
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => setShowBetSlider(false)}
+                          className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl text-xs font-black transition flex items-center justify-center gap-1 active:scale-95"
+                          id="cancel-bet-btn"
+                        >
+                          <X className="h-4 w-4" />
+                          戻る
+                        </button>
+                        <button
+                          onClick={() => handlePlayerAction('raise', raiseAmount)}
+                          className="flex-1 py-2.5 bg-indigo-600 text-white hover:bg-indigo-500 font-black rounded-xl text-xs transition flex items-center justify-center gap-1 shadow-md border border-indigo-500 active:scale-95"
+                          id="confirm-raise-btn"
+                        >
+                          <Check className="h-4 w-4" />
+                          確定 (🪙{raiseAmount})
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Primary Button Selectors row */}
+                  {!showBetSlider && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {/* FOLD BUTTON */}
+                      <button
+                        onClick={() => handlePlayerAction('fold')}
+                        className="py-3 px-4 bg-rose-50 hover:bg-rose-100 border-2 border-rose-200 text-rose-600 hover:text-rose-700 rounded-2xl text-xs font-black transition flex flex-col items-center justify-center gap-0.5 group shadow-xs active:scale-95"
+                        id="action-fold-btn"
+                      >
+                        <span className="text-[9px] text-rose-500 uppercase font-bold tracking-wider">Drop</span>
+                        <span className="text-xs">ドロップ (降りる)</span>
+                      </button>
+
+                      {/* CHECK BUTTON: Only visible if no bet pending */}
+                      {user.currentBet === gameState.currentBet ? (
+                        <button
+                          onClick={() => handlePlayerAction('check')}
+                          className="py-3 px-4 bg-sky-50 hover:bg-sky-100 border-2 border-sky-200 text-sky-600 rounded-2xl text-xs font-black transition flex flex-col items-center justify-center gap-0.5 shadow-xs active:scale-95"
+                          id="action-check-btn"
+                        >
+                          <span className="text-[9px] text-sky-500 uppercase font-bold tracking-wider">Pass</span>
+                          <span className="text-xs">パス (チェック)</span>
+                        </button>
+                      ) : (
+                        /* CALL BUTTON */
+                        <button
+                          onClick={() => handlePlayerAction('call')}
+                          className="py-3 px-4 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-200 text-emerald-600 rounded-2xl text-xs font-black transition flex flex-col items-center justify-center gap-0.5 shadow-xs active:scale-95"
+                          id="action-call-btn"
+                        >
+                          <span className="text-[9px] text-emerald-500 uppercase font-bold tracking-wider">Call</span>
+                          <span className="text-xs">
+                            コール (🪙{gameState.currentBet - user.currentBet})
+                          </span>
+                        </button>
+                      )}
+
+                      {/* RAISE BUTTON */}
+                      <button
+                        onClick={() => {
+                          const minRaisePossible = Math.max(gameState.currentBet + gameState.minRaise, BIG_BLIND);
+                          setRaiseAmount(Math.min(user.chips + user.currentBet, minRaisePossible));
+                          setShowBetSlider(true);
+                          playSnd(playChipsSound);
+                        }}
+                        className="py-3 px-4 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-500 hover:to-amber-400 text-slate-950 rounded-2xl text-xs font-black transition flex flex-col items-center justify-center gap-0.5 shadow-sm border-2 border-white active:scale-95"
+                        id="action-raise-btn"
+                      >
+                        <span className="text-[9px] text-slate-700/80 uppercase font-bold tracking-wider">
+                          {gameState.currentBet === 0 ? 'Bid' : 'Raise'}
+                        </span>
+                        <span className="text-xs">{gameState.currentBet === 0 ? 'ビッド (賭ける)' : 'レイズ (上乗せ)'}</span>
+                      </button>
+
+                      {/* USER STACK INFO */}
+                      <div className="py-3 px-4 bg-slate-950 border border-slate-800 rounded-2xl flex flex-col items-center justify-center select-none shadow-xs col-span-2 sm:col-span-1">
+                        <span className="text-[9px] text-amber-500 font-extrabold font-mono uppercase tracking-wider">YOUR STACK</span>
+                        <span className="text-sm font-sans font-black text-amber-450 flex items-center gap-0.5">
+                          <Coins className="h-4.5 w-4.5 text-amber-550 fill-amber-500/10" />
+                          🪙{user.chips}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </>
               </div>
             )}
           </div>
