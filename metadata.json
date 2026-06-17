@@ -1,0 +1,6 @@
+{
+  "name": "本格テキサスホールデム・ポーカー",
+  "description": "美しいグラフィックと快適な操作性で遊べる本格対戦テキサスホールデム。AIプレイヤーとのスリリングな駆け引き、チップ賭け、詳細な手役判定、学習ガイドを搭載した完全版ポーカーゲームです。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
